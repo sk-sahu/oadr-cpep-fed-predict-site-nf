@@ -59,7 +59,7 @@ def arm_label() {
 // {{cohort_id}} would not fail at all, it would read the wrong arm's data under the
 // right arm's label.
 def reject_placeholders() {
-    ['apikey', 'workspace_id', 'cohort_id', 'schema', 'base_url', 'site_id'].each { k ->
+    ['apikey', 'workspace_id', 'cohort_id', 'schema', 'db_name', 'base_url', 'site_id'].each { k ->
         def v = params[k]
         if (v && v.toString().trim().startsWith('{{'))
             error "${k} is still a placeholder (text in {{ }}): the platform did not fill it in. " +
@@ -112,7 +112,12 @@ workflow {
             da << "--cpeptide ${file(params.cpeptide).name}"
             inputs << params.cpeptide
         }
-        if (params.schema)     da << "--schema ${params.schema}"
+        if (!params.apikey && !System.getenv('CLOUDOS_API_KEY') && !params.cb_profile)
+            error "No Cohort Browser API key. On the Lifebit platform the federated orchestrator passes it as apikey, from the federated connection owner's FEDERATED_ML_NODE_CONFIG_TOKEN_* user variable (do not type it into the run form). Locally, export CLOUDOS_API_KEY."
+        // On the platform each arm is handed its own OMOP schema as db_name; an explicit
+        // --schema still wins.
+        def schema = params.schema ?: params.db_name
+        if (schema)            da << "--schema ${schema}"
         if (params.max_rows)   da << "--max-rows ${params.max_rows}"
         if (params.cb_profile) da << "--cb-profile ${params.cb_profile}"
     } else {
@@ -134,6 +139,15 @@ workflow {
     }
 
     data_args  = da.join(' ')
+
+    // The Cohort Browser key reaches each task as a staged file that the task exports
+    // as CLOUDOS_API_KEY (the route lifebit-ai/omop-fed-predict-site-nf uses on the
+    // platform). It is never interpolated into .command.sh or the trace. On the
+    // platform it comes from params.apikey; locally an exported CLOUDOS_API_KEY
+    // reaches the task through the env scope in nextflow.config instead.
+    def api_key = params.apikey
+        ? channel.of(params.apikey.toString()).collectFile(name: 'apikey.txt').first()
+        : channel.value(file("${projectDir}/assets/NO_API_KEY"))
     data_files = channel.fromPath(inputs, checkIfExists: true).collect()
 
     if (params.federated_ridge || params.federated_lasso || params.federated_rf) {
@@ -146,13 +160,13 @@ workflow {
         fed_files = channel.fromPath([params.federated_ridge, params.federated_lasso,
                                       params.federated_rf].findAll { f -> f },
                                      checkIfExists: true).collect()
-        apply_coefficients_process(site, data_args, data_files, fed_args, fed_files)
+        apply_coefficients_process(site, data_args, data_files, fed_args, fed_files, api_key)
     } else {
         // Single DAG — fit on an external feature list, or chain from this site's select
         if (params.features) {
             feats = channel.value(file(params.features, checkIfExists: true))
         } else {
-            select_features_process(site, data_args, data_files)
+            select_features_process(site, data_args, data_files, api_key)
             feats = select_features_process.out.selected
         }
         // Nextflow has no optional `path` input, so a cold round is handed a
@@ -160,8 +174,8 @@ workflow {
         init_ch = channel.value(params.init_vector
                                   ? file(params.init_vector, checkIfExists: true)
                                   : file("${projectDir}/assets/NO_INIT_VECTOR"))
-        fit_ridge_process(site, feats, data_args, data_files, init_ch)
-        fit_lasso_process(site, feats, data_args, data_files, init_ch)
-        fit_rf_process(site, feats, data_args, data_files)
+        fit_ridge_process(site, feats, data_args, data_files, init_ch, api_key)
+        fit_lasso_process(site, feats, data_args, data_files, init_ch, api_key)
+        fit_rf_process(site, feats, data_args, data_files, api_key)
     }
 }
