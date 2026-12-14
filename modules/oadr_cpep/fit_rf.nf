@@ -10,7 +10,8 @@
  * data-file flags, or the Cohort Browser flags (`--cohort-id --cohort-sql-file
  * [--cohort-target-sql-file|--cpeptide]`), with the .sql files staged flat like
  * any other input. Credentials come from the task environment, never from an
- * argument.
+ * argument: the key arrives as a staged file (`api_key_file`) that the script
+ * exports as CLOUDOS_API_KEY.
  *
  * Input : val site, path features, val data_args, path data_files (staged)
  * Output: forest -> *_rf.pkl ; metrics ; figures ;
@@ -28,6 +29,7 @@ process fit_rf_process {
     path features
     val data_args
     path data_files
+    path api_key_file   // the Cohort Browser key as a staged file, or the NO_API_KEY stand-in
 
     output:
     path "*_rf.pkl",                emit: forest
@@ -44,6 +46,7 @@ process fit_rf_process {
 
     script:
     """
+    if [ "${api_key_file.name}" != "NO_API_KEY" ]; then export CLOUDOS_API_KEY="\$(cat ${api_key_file})"; fi
     oadr-cpep fit-rf \
         --site ${site} \
         --panel ${params.panel} \
